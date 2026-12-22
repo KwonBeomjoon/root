@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>와인모아 서버 시간</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #111;
+        --card: #1b1b1b;
+        --text: #f3f3f3;
+        --muted: #a3a3a3;
+        --line: #2c2c2c;
+        --ok: #d7f5df;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        min-height: 100vh;
+        font-family: "Pretendard", "Apple SD Gothic Neo", sans-serif;
+        background: var(--bg);
+        color: var(--text);
+        display: grid;
+        place-items: center;
+        padding: 24px;
+      }
+      main {
+        width: min(560px, 100%);
+        background: var(--card);
+        border: 1px solid var(--line);
+        border-radius: 20px;
+        padding: 28px 24px 22px;
+      }
+      h1 {
+        margin: 0 0 6px;
+        font-size: 18px;
+        font-weight: 650;
+      }
+      .sub {
+        margin: 0 0 22px;
+        color: var(--muted);
+        font-size: 14px;
+      }
+      .clock {
+        font-variant-numeric: tabular-nums;
+        font-size: clamp(42px, 12vw, 68px);
+        letter-spacing: -0.04em;
+        line-height: 1;
+        font-weight: 700;
+      }
+      .date {
+        margin-top: 10px;
+        font-size: 18px;
+        color: var(--ok);
+      }
+      dl {
+        margin: 24px 0 0;
+        display: grid;
+        grid-template-columns: 1fr auto;
+        gap: 10px 16px;
+        font-size: 15px;
+      }
+      dt { color: var(--muted); }
+      dd { margin: 0; font-variant-numeric: tabular-nums; text-align: right; }
+      .status {
+        margin-top: 18px;
+        color: var(--muted);
+        font-size: 13px;
+        line-height: 1.45;
+      }
+      button {
+        margin-top: 16px;
+        width: 100%;
+        border: 1px solid var(--line);
+        background: #242424;
+        color: var(--text);
+        border-radius: 12px;
+        padding: 12px 14px;
+        font: inherit;
+        font-size: 15px;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>와인모아 서버 시간</h1>
+      <p class="sub">winemoa.de 응답의 Date 헤더를 한국 시간으로 보여 줍니다.</p>
+      <div class="clock" id="clock">--:--:--</div>
+      <div class="date" id="date">불러오는 중</div>
+      <dl>
+        <dt>독일 시간</dt>
+        <dd id="berlin">-</dd>
+        <dt>이 기기 시간</dt>
+        <dd id="local">-</dd>
+        <dt>초 단위 차이</dt>
+        <dd id="skew">-</dd>
+        <dt>응답 시간</dt>
+        <dd id="rtt">-</dd>
+      </dl>
+      <button id="awake" type="button">화면 꺼지지 않게 켜 두기</button>
+      <p class="status" id="status">연결 중</p>
+    </main>
+    <script>
+      const clock = document.getElementById("clock");
+      const dateEl = document.getElementById("date");
+      const berlinEl = document.getElementById("berlin");
+      const localEl = document.getElementById("local");
+      const skewEl = document.getElementById("skew");
+      const rttEl = document.getElementById("rtt");
+      const statusEl = document.getElementById("status");
+
+      let anchorServer = null;
+      let anchorLocal = null;
+      let lastOk = 0;
+
+      function fmt(ms, zone) {
+        return new Intl.DateTimeFormat("ko-KR", {
+          timeZone: zone,
+          hour: "2-digit",
+          minute: "2-digit",
+          second: "2-digit",
+          hour12: false,
+        }).format(new Date(ms));
+      }
+
+      function fmtDate(ms) {
+        return new Intl.DateTimeFormat("ko-KR", {
+          timeZone: "Asia/Seoul",
+          year: "numeric",
+          month: "long",
+          day: "numeric",
+          weekday: "short",
+        }).format(new Date(ms));
+      }
+
+      function skewText(serverMs, localMs) {
+        const diff = Math.floor(serverMs / 1000) - Math.floor(localMs / 1000);
+        if (diff === 0) return "같은 초";
+        return diff > 0 ? "서버가 " + diff + "초 앞섬" : "서버가 " + Math.abs(diff) + "초 뒤";
+      }
+
+      function tick() {
+        const now = Date.now();
+        localEl.textContent = fmt(now, "Asia/Seoul");
+        if (anchorServer == null) return;
+        const serverNow = anchorServer + Math.floor((now - anchorLocal) / 1000) * 1000;
+        clock.textContent = fmt(serverNow, "Asia/Seoul");
+        dateEl.textContent = fmtDate(serverNow) + " · 한국 시간";
+        berlinEl.textContent = fmt(serverNow, "Europe/Berlin");
+        skewEl.textContent = skewText(serverNow, now);
+      }
+
+      async function sync() {
+        try {
+          const res = await fetch("/api/time", { cache: "no-store" });
+          const data = await res.json();
+          if (!data.ok) throw new Error(data.error || "실패");
+          // Show only seconds the shop has already advertised in Date.
+          // Advance one second only after a full local second, then correct on the next read.
+          anchorServer = data.serverMs;
+          anchorLocal = Date.now();
+          rttEl.textContent = data.rttMs + "ms";
+          lastOk = Date.now();
+          statusEl.textContent = "와인모아 시간을 계속 다시 읽습니다. 초 단위입니다 · " + data.dateHeader;
+          tick();
+        } catch (error) {
+          statusEl.textContent = "서버 시간을 읽지 못했습니다. 다시 시도합니다.";
+        }
+      }
+
+      const awake = document.getElementById("awake");
+      let lock = null;
+      async function keepAwake() {
+        if (!navigator.wakeLock) {
+          awake.textContent = "이 브라우저는 화면 유지를 지원하지 않습니다";
+          return;
+        }
+        try {
+          lock = await navigator.wakeLock.request("screen");
+          awake.textContent = "화면이 꺼지지 않습니다";
+          lock.addEventListener("release", () => {
+            awake.textContent = "화면 꺼지지 않게 켜 두기";
+          });
+        } catch (error) {
+          awake.textContent = "화면 유지에 실패했습니다. 다시 눌러 주세요";
+        }
+      }
+      awake.addEventListener("click", keepAwake);
+      document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "visible" && lock) keepAwake();
+      });
+
+      tick();
+      sync();
+      setInterval(tick, 200);
+      setInterval(sync, 250);
+    </script>
+  </body>
+</html>
